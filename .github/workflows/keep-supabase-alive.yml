@@ -11,18 +11,17 @@ jobs:
     steps:
       - name: Write ping to Supabase
         run: |
-          # Insert a ping row — an actual write guarantees database activity
-          INSERT=$(curl -s -o /dev/null -w "%{http_code}" \
+          # tt_ping writes one row, which guarantees database activity
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
             -X POST \
             -H "apikey: ${{ secrets.SUPABASE_KEY }}" \
             -H "Authorization: Bearer ${{ secrets.SUPABASE_KEY }}" \
             -H "Content-Type: application/json" \
-            -H "Prefer: resolution=merge-duplicates" \
-            -d '{"key":"tt_keepalive","value":"true","updated_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
-            "https://rjscdzpriwhgcukynnto.supabase.co/rest/v1/tt_store")
-          echo "Insert status: $INSERT"
-          if [ "$INSERT" != "201" ] && [ "$INSERT" != "200" ]; then
-            echo "Warning: unexpected status $INSERT"
+            -d '{}' \
+            "https://rjscdzpriwhgcukynnto.supabase.co/rest/v1/rpc/tt_ping")
+          echo "Ping status: $STATUS"
+          if [ "$STATUS" != "200" ] && [ "$STATUS" != "204" ]; then
+            echo "Warning: unexpected status $STATUS"
             exit 1
           fi
           echo "Supabase is healthy."

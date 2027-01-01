@@ -567,7 +567,7 @@ html, body {
 
       <div class="info-section">
         <div class="section-label">What to Expect &nbsp;<span style="font-weight:400;letter-spacing:0;text-transform:none;font-size:0.85em;color:rgba(26,39,68,0.35)">hover to expand</span></div>
-        <div class="expect-item" tabindex="0"><div class="expect-label">Expect: <strong>Difficulty</strong></div><div class="expect-text">Conversations around racial healing are generally difficult. Our shared history includes pain, distrust, failures, and resentment. We must fully expect that sometimes it will be challenging to fully unpack.</div><span class="hover-tip2">hover to read more</span></div>
+        <div class="expect-item" tabindex="0"><div class="expect-label">Expect: <strong>Difficulty</strong></div><div class="expect-text">Conversations around our differences, such as race, culture, and politics, are generally difficult. Our shared history includes pain, distrust, failures, and resentment. We must fully expect that sometimes it will be challenging to fully unpack.</div><span class="hover-tip2">hover to read more</span></div>
         <div class="expect-item" tabindex="0"><div class="expect-label">Expect: <strong>Discomfort</strong></div><div class="expect-text">Challenging conversations can be uncomfortable, but so is growth. In the discomfort, remind yourself of the benefits of growing in your understanding and regard for those around you.</div><span class="hover-tip2">hover to read more</span></div>
         <div class="expect-item" tabindex="0"><div class="expect-label">Expect: <strong>Disagreements</strong></div><div class="expect-text">Because our experiences, backgrounds, and social circles differ, we should not be surprised when we disagree. Prepare for it and think about <strong>healthy</strong> ways to engage it.</div><span class="hover-tip2">hover to read more</span></div>
         <div class="expect-item orange" tabindex="0"><div class="expect-label">Expect: <strong>Greater Depth</strong></div><div class="expect-text">The reward for journeying through difficulties, discomforts, and disagreements is a greater understanding of the people around you and <strong>deeper fellowship</strong> with them.</div><span class="hover-tip2">hover to read more</span></div>
@@ -728,18 +728,20 @@ html, body {
   <div class="body">
     <div class="sidebar">
       <div class="sidebar-title">Group Manager</div>
-      <div class="sidebar-sub">Password-protected. Manage cohort groups, view commitments, and reset codes.</div>
+      <div class="sidebar-sub">Hub sign-in required. Manage cohort groups, view commitments, and reset codes.</div>
       <div style="flex:1"></div>
       <button class="ctrl-btn ctrl-btn-blue" id="admin-refresh-btn" onclick="loadAdminPanel()" style="display:none">Refresh</button>
+      <button class="ctrl-btn" id="admin-signout-btn" onclick="adminSignOut()" style="display:none">Sign Out</button>
       <button class="ctrl-btn" onclick="exitAdmin()">&larr; Back to Login</button>
     </div>
     <div class="admin-body" id="admin-body">
       <div class="admin-gate" id="admin-gate">
         <div class="admin-gate-title">Admin Access</div>
-        <div class="admin-gate-sub">Enter the admin password to manage groups.</div>
-        <input class="admin-input" id="admin-pw" type="password" placeholder="Admin password" autocomplete="off">
+        <div class="admin-gate-sub">Sign in with your Mission Mississippi Hub account to manage groups.</div>
+        <input class="admin-input" id="admin-email" type="email" placeholder="Email" aria-label="Email" autocomplete="username">
+        <input class="admin-input" id="admin-pw" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password">
         <div class="msg-box msg-error" id="admin-pw-error"></div>
-        <button class="login-btn" onclick="checkAdminPw()" style="margin-top:0.1rem">Enter Admin &rarr;</button>
+        <button class="login-btn" onclick="adminSignIn()" style="margin-top:0.1rem">Sign In &rarr;</button>
       </div>
     </div>
   </div>
@@ -841,54 +843,54 @@ const TALK_SUBS = [
   "Looking Back · Celebration · What's Next",
 ];
 
-// ── Admin password hash (GRACISM#1993)
-const ADMIN_PW_HASH = '3c1cff9b66726e1379cfd770c7ef230010b7522e2d643b1dd944bff419384158';
-
 // ── State
-let groupKey = null, groupDisplayName = '', currentTalk = 0, currentCard = 0;
+let groupCode = null, groupCommits = {}, groupDisplayName = '', currentTalk = 0, currentCard = 0;
 const seen = {};
 
-// ── Crypto
-async function sha256(str) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str.toUpperCase().trim()));
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
-}
-async function codeToKey(code) { const h = await sha256(code); return 'tt_' + h.slice(0,24); }
+// ── Group codes
 function genCode() {
   const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const p = n => Array.from({length:n},()=>c[Math.floor(Math.random()*c.length)]).join('');
+  const p = n => Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>c[b%c.length]).join('');
   return p(3)+'-'+p(3);
 }
 
 // ── Supabase storage
 const SB_URL = 'https://rjscdzpriwhgcukynnto.supabase.co';
 const SB_KEY = 'sb_publishable_sFV0SWRaHsfY2bAD1fqgig_rdp7B1qU';
-const SB_HDR = { 'Content-Type':'application/json', 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY };
 
-async function sGet(key) {
+// The database checks every call: groups by their code, admins by their Hub sign-in.
+// See supabase/01_functions.sql.
+async function rpc(fn, args, token) {
+  let r;
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/tt_store?key=eq.${encodeURIComponent(key)}&select=value`, { headers:SB_HDR });
-    if (!r.ok) return null;
-    const rows = await r.json();
-    return rows.length ? rows[0].value : null;
-  } catch { return null; }
-}
-async function sSet(key, val) {
-  try {
-    await fetch(`${SB_URL}/rest/v1/tt_store`, {
+    r = await fetch(`${SB_URL}/rest/v1/rpc/${fn}`, {
       method:'POST',
-      headers:{...SB_HDR,'Prefer':'resolution=merge-duplicates'},
-      body: JSON.stringify({key, value:val, updated_at:new Date().toISOString()})
+      headers:{ 'Content-Type':'application/json', 'apikey':SB_KEY, 'Authorization':'Bearer '+(token||SB_KEY) },
+      body: JSON.stringify(args||{})
     });
-  } catch(e) { console.error(e); }
+  } catch { throw new Error('Table Talk could not be reached. Check your connection and try again.'); }
+  const body = await r.json().catch(()=>null);
+  if (!r.ok) throw new Error((body&&body.message)||'Table Talk is not available right now. Please try again shortly.');
+  return body;
 }
-async function sDel(key) {
-  try { await fetch(`${SB_URL}/rest/v1/tt_store?key=eq.${encodeURIComponent(key)}`, {method:'DELETE',headers:SB_HDR}); }
-  catch(e) { console.error(e); }
+async function loadGroup(code) { return await rpc('tt_group_open', {p_code:code}); }
+// Re-read before every change, so phones in the same group do not overwrite each other.
+async function refreshCommits() {
+  const g = await loadGroup(groupCode);
+  if (!g) throw new Error('This group code is no longer active. Check with your cohort coordinator.');
+  groupCommits = g.commits;
 }
-function gKey(k) { return groupKey+':'+k; }
-async function getRegistry() { return await sGet('tt_registry') || {}; }
-async function saveRegistry(r) { await sSet('tt_registry', r); }
+function getCommits(i) { return groupCommits[i] || []; }
+// Applies a change to one talk's commitments and saves it. Returns false, with a message, if it did not save.
+async function changeCommits(i, change) {
+  try {
+    await refreshCommits();
+    const next = structuredClone(getCommits(i)); change(next);
+    await rpc('tt_group_save', {p_code:groupCode, p_talk:i, p_commits:next});
+    groupCommits[i] = next;
+    return true;
+  } catch(e) { alert('Not saved. '+e.message); return false; }
+}
 
 // ── Screen navigation
 function show(id) {
@@ -904,38 +906,86 @@ async function doLogin() {
   const errEl = document.getElementById('login-error');
   errEl.style.display = 'none';
   if (!raw) { errEl.textContent='Please enter your group code.'; errEl.style.display='block'; return; }
-  const key = await codeToKey(raw);
-  const registry = await getRegistry();
-  if (!registry[key]) { errEl.textContent='Code not found. Check with your cohort coordinator.'; errEl.style.display='block'; return; }
-  groupKey = key;
-  groupDisplayName = registry[key].name;
+  let group;
+  try { group = await loadGroup(raw); }
+  catch(e) { errEl.textContent=e.message; errEl.style.display='block'; return; }
+  if (!group) { errEl.textContent='Code not found. Check with your cohort coordinator.'; errEl.style.display='block'; return; }
+  groupCode = raw;
+  groupCommits = group.commits;
+  groupDisplayName = group.name;
   document.getElementById('home-group-badge').textContent = groupDisplayName;
   document.getElementById('journey-group-name').textContent = groupDisplayName;
   buildWeeksList();
   show('s-home');
 }
 document.getElementById('login-input').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
-function doLogout() { if(!confirm("Switch groups?")) return; groupKey=null; groupDisplayName=''; document.getElementById('login-input').value=''; show('s-login'); }
+function doLogout() { if(!confirm("Switch groups?")) return; groupCode=null; groupCommits={}; groupDisplayName=''; document.getElementById('login-input').value=''; show('s-login'); }
 
 // ── Admin
 function showAdminScreen() { show('s-admin'); }
 function exitAdmin() { history.replaceState(null,'',location.pathname); show('s-login'); }
-async function checkAdminPw() {
-  const pw = document.getElementById('admin-pw').value;
+
+// Admins use their Hub account. The sign-in is kept in memory only, so closing the page ends it.
+let adminSession = null, adminGroups = [];
+async function authToken(grant, body) {
+  let r;
+  try {
+    r = await fetch(`${SB_URL}/auth/v1/token?grant_type=${grant}`, {
+      method:'POST', headers:{'Content-Type':'application/json','apikey':SB_KEY}, body:JSON.stringify(body)
+    });
+  } catch { throw new Error('Could not reach the sign-in service. Check your connection and try again.'); }
+  const d = await r.json().catch(()=>null);
+  if (r.status>=500) throw new Error('Sign-in is not available right now. Please try again shortly.');
+  if (!r.ok || !d || !d.access_token) throw new Error(grant==='password' ? 'Email or password is incorrect.' : 'Your sign-in has expired. Please sign in again.');
+  return { access:d.access_token, refresh:d.refresh_token, expires:Date.now()+(d.expires_in||3600)*1000 };
+}
+async function adminRpc(fn, args) {
+  if (!adminSession) throw new Error('Please sign in again.');
+  if (Date.now() > adminSession.expires-60000) {
+    try { adminSession = await authToken('refresh_token', {refresh_token:adminSession.refresh}); }
+    catch(e) { adminSignOut(); throw e; }
+  }
+  return await rpc(fn, args, adminSession.access);
+}
+async function adminSignIn() {
+  const email = document.getElementById('admin-email').value.trim();
+  const pwEl = document.getElementById('admin-pw');
   const errEl = document.getElementById('admin-pw-error');
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pw));
-  const hash = Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
-  if (hash !== ADMIN_PW_HASH) { errEl.textContent='Incorrect password.'; errEl.style.display='block'; return; }
   errEl.style.display='none';
+  const fail = m => { adminSession=null; errEl.textContent=m; errEl.style.display='block'; };
+  if (!email||!pwEl.value) return fail('Please enter your email and password.');
+  try {
+    adminSession = await authToken('password', {email, password:pwEl.value});
+    const status = await adminRpc('tt_admin_status');
+    if (status==='change_password') return fail('Please sign in at hub.missionmississippi.org first and choose your own password, then come back here.');
+    if (status!=='ok') return fail('This account does not have admin access.');
+  } catch(e) { return fail(e.message); }
+  pwEl.value='';
   document.getElementById('admin-refresh-btn').style.display='';
+  document.getElementById('admin-signout-btn').style.display='';
   loadAdminPanel();
 }
-document.getElementById('admin-pw').addEventListener('keydown', e=>{ if(e.key==='Enter') checkAdminPw(); });
+const ADMIN_GATE_HTML = document.getElementById('admin-body').innerHTML;
+function adminSignOut() {
+  const s = adminSession; adminSession = null; adminGroups = [];
+  // scope=local ends only this sign-in and leaves the person signed in to the Hub
+  if (s) fetch(`${SB_URL}/auth/v1/logout?scope=local`, {method:'POST',headers:{'apikey':SB_KEY,'Authorization':'Bearer '+s.access}}).catch(()=>{});
+  document.getElementById('admin-body').innerHTML = ADMIN_GATE_HTML;
+  document.getElementById('admin-refresh-btn').style.display='none';
+  document.getElementById('admin-signout-btn').style.display='none';
+}
+document.getElementById('admin-body').addEventListener('keydown', e=>{ if(e.key==='Enter' && (e.target.id==='admin-pw'||e.target.id==='admin-email')) adminSignIn(); });
+async function adminDo(fn, args) {
+  try { await adminRpc(fn, args); } catch(e) { alert(e.message); return false; }
+  await loadAdminPanel(); return true;
+}
+function adminName(key) { return (adminGroups.find(g=>g.key===key)||{}).name||''; }
 
 async function loadAdminPanel() {
   const body = document.getElementById('admin-body');
-  const registry = await getRegistry();
-  const groups = Object.entries(registry);
+  try { adminGroups = await adminRpc('tt_admin_list'); }
+  catch(e) { if (adminSession) alert(e.message); return; }
+  const groups = adminGroups;
   let html = `
     <div class="admin-section-hd">Create New Group</div>
     <div class="admin-create-row">
@@ -957,10 +1007,11 @@ async function loadAdminPanel() {
 
   if (!groups.length) { html += '<div class="admin-no-groups">No groups created yet.</div>'; }
   else {
-    for (const [key, meta] of groups) {
+    for (const meta of groups) {
+      const key = meta.key;
       let totalC=0, doneC=0, commitsHtml='';
       for (let i=0;i<TALKS.length;i++) {
-        const commits = await sGet(key+':commits_'+i) || [];
+        const commits = meta.commits[i] || [];
         if (commits.length) {
           totalC+=commits.length; doneC+=commits.filter(c=>c.done).length;
           commitsHtml += `<div style="font-size:0.65rem;color:var(--mm-muted);margin:0.5rem 0 0.18rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;">${TALKS[i].label}</div>`;
@@ -982,10 +1033,10 @@ async function loadAdminPanel() {
           <div class="admin-group-meta">Created: ${created} &nbsp;&bull;&nbsp; ${summary}</div>
           ${commitsHtml?`<details style="margin:0.4rem 0;"><summary style="font-size:0.68rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:var(--mm-blue);cursor:pointer;">View Commitments</summary><div style="margin-top:0.45rem;">${commitsHtml}</div></details>`:''}
           <div class="admin-group-actions">
-            <button class="ctrl-btn ctrl-btn-navy" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminRename('${key}','${escHtml(meta.name)}')">Rename</button>
-            <button class="ctrl-btn ctrl-btn-blue" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminResetCode('${key}','${escHtml(meta.name)}')">Reset Code</button>
-            <button class="ctrl-btn" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminClearCommits('${key}','${escHtml(meta.name)}')">Clear Commits</button>
-            <button class="ctrl-btn ctrl-btn-danger" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminDeleteGroup('${key}','${escHtml(meta.name)}')">Delete</button>
+            <button class="ctrl-btn ctrl-btn-navy" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminRename('${key}')">Rename</button>
+            <button class="ctrl-btn ctrl-btn-blue" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminResetCode('${key}')">Reset Code</button>
+            <button class="ctrl-btn" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminClearCommits('${key}')">Clear Commits</button>
+            <button class="ctrl-btn ctrl-btn-danger" style="width:auto;padding:0.38rem 0.8rem;font-size:0.68rem;" onclick="adminDeleteGroup('${key}')">Delete</button>
           </div>
         </div>`;
     }
@@ -999,60 +1050,37 @@ async function adminCreateGroup() {
   const errEl = document.getElementById('create-error'); errEl.style.display='none';
   if (!name) { errEl.textContent='Please enter a group name.'; errEl.style.display='block'; return; }
   if (!code||code.length<4) { errEl.textContent='Please enter or generate a code (min 4 characters).'; errEl.style.display='block'; return; }
-  const key = await codeToKey(code);
-  const registry = await getRegistry();
-  if (registry[key]) { errEl.textContent='That code is already in use.'; errEl.style.display='block'; return; }
-  registry[key] = {name, code, createdAt:Date.now()};
-  await saveRegistry(registry);
-  document.getElementById('new-grp-name').value='';
-  document.getElementById('new-grp-code').value='';
+  try { await adminRpc('tt_admin_create', {p_name:name, p_code:code}); }
+  catch(e) { errEl.textContent=e.message; errEl.style.display='block'; return; }
   loadAdminPanel();
 }
-async function adminRename(key, cur) {
-  const n = prompt(`Rename "${cur}" to:`, cur);
-  if (!n||n.trim()===cur) return;
-  const r = await getRegistry(); if(r[key]) r[key].name=n.trim(); await saveRegistry(r); loadAdminPanel();
+async function adminRename(key) {
+  const cur = adminName(key), n = prompt(`Rename "${cur}" to:`, cur);
+  if (!n||!n.trim()||n.trim()===cur) return;
+  await adminDo('tt_admin_rename', {p_key:key, p_name:n.trim()});
 }
-async function adminResetCode(key, name) {
-  const nc = prompt(`New code for "${name}" (leave blank to generate):`);
+async function adminResetCode(key) {
+  const nc = prompt(`New code for "${adminName(key)}" (leave blank to generate):`);
   if (nc===null) return;
   const code = nc.trim().toUpperCase() || genCode();
-  if (code.length<4) { alert('Code must be at least 4 characters.'); return; }
-  const newKey = await codeToKey(code);
-  const registry = await getRegistry();
-  if (newKey!==key && registry[newKey]) { alert('That code is already in use.'); return; }
-  if (newKey!==key) {
-    for (let i=0;i<TALKS.length;i++) {
-      const c = await sGet(key+':commits_'+i);
-      if (c!==null) { await sSet(newKey+':commits_'+i,c); await sDel(key+':commits_'+i); }
-    }
-    registry[newKey]={...registry[key],code}; delete registry[key];
-  } else { registry[key].code=code; }
-  await saveRegistry(registry);
-  alert(`Code reset to: ${code}\n\nShare this new code with the group.`);
-  loadAdminPanel();
+  if (await adminDo('tt_admin_reset_code', {p_key:key, p_code:code})) alert(`Code reset to: ${code}\n\nShare this new code with the group.`);
 }
-async function adminClearCommits(key,name) {
-  if (!confirm(`Clear ALL commitments for "${name}"?`)) return;
-  for (let i=0;i<TALKS.length;i++) await sDel(key+':commits_'+i);
-  loadAdminPanel();
+async function adminClearCommits(key) {
+  if (!confirm(`Clear ALL commitments for "${adminName(key)}"?`)) return;
+  await adminDo('tt_admin_clear', {p_key:key});
 }
-async function adminDeleteGroup(key,name) {
-  if (!confirm(`Delete group "${name}" and ALL data? Cannot be undone.`)) return;
-  for (let i=0;i<TALKS.length;i++) await sDel(key+':commits_'+i);
-  const r=await getRegistry(); delete r[key]; await saveRegistry(r); loadAdminPanel();
+async function adminDeleteGroup(key) {
+  if (!confirm(`Delete group "${adminName(key)}" and ALL data? Cannot be undone.`)) return;
+  await adminDo('tt_admin_delete', {p_key:key});
 }
-async function adminDelCommit(key,ti,ci) {
-  const commits=await sGet(key+':commits_'+ti)||[]; commits.splice(ci,1);
-  await sSet(key+':commits_'+ti,commits); loadAdminPanel();
-}
+async function adminDelCommit(key,ti,ci) { await adminDo('tt_admin_del_commit', {p_key:key, p_talk:ti, p_index:ci}); }
 
 // ── Weeks list
 const TALK_COLORS = ['#111111','#111111','#ffffff','#111111','#2baabf','#e8674a','#ffffff','#111111'];
 async function buildWeeksList() {
   const list = document.getElementById('weeks-list'); list.innerHTML='';
   for (let i=0;i<TALKS.length;i++) {
-    const t=TALKS[i], commits=await sGet(gKey('commits_'+i))||[];
+    const t=TALKS[i], commits=getCommits(i);
     const doneC=commits.filter(c=>c.done).length;
     const btn=document.createElement('button');
     btn.className='week-btn'+(commits.length?' has-commitments':'');
@@ -1070,9 +1098,10 @@ async function buildWeeksList() {
 // ── Talk flow
 async function startTalkFlow(idx) {
   currentTalk=idx; currentCard=0;
+  try { await refreshCommits(); } catch(e) { alert(e.message); }
   let prevIdx=-1;
-  for (let i=idx-1;i>=0;i--) { if((await sGet(gKey('commits_'+i))||[]).length){prevIdx=i;break;} }
-  const curCommits=await sGet(gKey('commits_'+idx))||[];
+  for (let i=idx-1;i>=0;i--) { if(getCommits(i).length){prevIdx=i;break;} }
+  const curCommits=getCommits(idx);
   if (prevIdx>=0||curCommits.length) await showReview(idx,prevIdx,curCommits);
   else startCards();
 }
@@ -1080,7 +1109,7 @@ async function startTalkFlow(idx) {
 async function showReview(tIdx,prevIdx,curCommits) {
   let html='';
   if (prevIdx>=0) {
-    const pt=TALKS[prevIdx], pc=await sGet(gKey('commits_'+prevIdx))||[];
+    const pt=TALKS[prevIdx], pc=getCommits(prevIdx);
     html+=`<div class="review-talk-label">${pt.label} Commitments</div><div class="review-talk-title">${pt.title}</div><div class="review-intro">Take a moment to revisit what your group committed to last time. Check off anything followed through on.</div>`;
     if(!pc.length) html+='<div class="review-empty">No commitments recorded for this talk.</div>';
     else pc.forEach((c,i)=>{html+=reviewItem(prevIdx,i,c,false);});
@@ -1107,8 +1136,8 @@ function reviewItem(tIdx,i,c,isCur) {
 async function togglePrevCommit(tIdx,i){await toggleCommit(tIdx,i,`rev-${tIdx}-${i}`);}
 async function toggleCurCommit(tIdx,i){await toggleCommit(tIdx,i,`rev-cur-${i}`);}
 async function toggleCommit(tIdx,i,elId){
-  const commits=await sGet(gKey('commits_'+tIdx))||[];
-  commits[i].done=!commits[i].done; await sSet(gKey('commits_'+tIdx),commits);
+  if (!await changeCommits(tIdx, c=>{ if(c[i]) c[i].done=!c[i].done; })) return;
+  const commits=getCommits(tIdx); if(!commits[i]) return showReview(currentTalk,-1,getCommits(currentTalk));
   const el=document.getElementById(elId), btn=el.querySelector('.commit-check'), txt=el.querySelector('.commit-text');
   if(commits[i].done){el.classList.add('done');btn.classList.add('checked');btn.innerHTML='&#10003;';txt.style.textDecoration='line-through';}
   else{el.classList.remove('done');btn.classList.remove('checked');btn.innerHTML='';txt.style.textDecoration='';}
@@ -1178,7 +1207,7 @@ function prevCard(){if(currentCard>0){currentCard--;renderCard();}}
 
 // ── Commitments
 async function showCommitmentsScreen(){
-  renderCommitScreen(TALKS[currentTalk],await sGet(gKey('commits_'+currentTalk))||[]);
+  renderCommitScreen(TALKS[currentTalk],getCommits(currentTalk));
   show('s-commit');
 }
 function renderCommitScreen(talk,commits){
@@ -1204,18 +1233,16 @@ async function addCommit(){
   const text=document.getElementById('new-commit-text').value.trim();
   if(!text) return;
   const by=document.getElementById('new-commit-by').value.trim();
-  const commits=await sGet(gKey('commits_'+currentTalk))||[];
-  commits.push({text,by,done:false,addedAt:Date.now()});
-  await sSet(gKey('commits_'+currentTalk),commits);
+  if (!await changeCommits(currentTalk, c=>c.push({text,by,done:false,addedAt:Date.now()}))) return;
+  const commits=getCommits(currentTalk);
   document.getElementById('new-commit-text').value='';
   document.getElementById('new-commit-by').value='';
   renderCommitScreen(TALKS[currentTalk],commits);
   buildWeeksList();
 }
 async function deleteCommit(i){
-  const commits=await sGet(gKey('commits_'+currentTalk))||[];
-  commits.splice(i,1);
-  await sSet(gKey('commits_'+currentTalk),commits);
+  if (!await changeCommits(currentTalk, c=>c.splice(i,1))) return;
+  const commits=getCommits(currentTalk);
   renderCommitScreen(TALKS[currentTalk],commits);
   buildWeeksList();
 }
@@ -1223,9 +1250,10 @@ async function finishCommitments(){await buildWeeksList();show('s-weeks');}
 
 // ── Journey
 async function showJourney(){
+  try { await refreshCommits(); } catch(e) { alert(e.message); }
   let html='',any=false;
   for(let i=0;i<TALKS.length;i++){
-    const commits=await sGet(gKey('commits_'+i))||[];
+    const commits=getCommits(i);
     if(!commits.length) continue;
     any=true;
     const t=TALKS[i],done=commits.filter(c=>c.done).length;
